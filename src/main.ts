@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import './style.css';
 import { icon } from './icons';
+import { animateSurface, revealResults } from './motion';
 
 interface Item {
   publishedfileid: string; title: string; preview_url: string; creator: string;
@@ -79,6 +80,7 @@ function renderSaved() {
   const list = saved.filter(i => i.title.toLowerCase().includes(search.toLowerCase()) && [...tags].every(t => i.tags.some(x => x.tag === t)));
   items = list;
   renderCards(list);
+  revealResults($('#grid'));
   $('#count').textContent = `${list.length} saved wallpapers`;
   $('#feedback').textContent = '';
   if (!list.length) showMessage('heart', saved.length ? 'No saved wallpapers match' : 'Your collection starts here', saved.length ? 'Try another search or remove a filter.' : 'Select the heart on a wallpaper to save it for later.');
@@ -89,16 +91,23 @@ async function load() {
   const version = ++request;
   $('#feedback').textContent = '';
   renderChips();
-  if (savedView) { $('.results').removeAttribute('aria-busy'); renderSaved(); return; }
+  if (savedView) {
+    $('.results').removeAttribute('aria-busy');
+    $('#refresh').classList.remove('is-loading');
+    renderSaved();
+    return;
+  }
   $('#grid').innerHTML = Array.from({ length: 9 }, () => '<div class="skeleton" aria-hidden="true"><div></div><span></span><small></small></div>').join('');
   $('#count').textContent = 'Loading Workshop…';
   $('.results').setAttribute('aria-busy', 'true');
+  $('#refresh').classList.add('is-loading');
   $('.pagination').hidden = true;
   if (!isTauri()) {
     $('#grid').innerHTML = '';
     $('#count').textContent = 'Desktop app required';
     showMessage('grid', 'Open Paper to browse wallpapers', 'Steam listings load in the desktop app. Launch Paper to search the Workshop and save your finds.');
     $('.results').removeAttribute('aria-busy');
+    $('#refresh').classList.remove('is-loading');
     return;
   }
   try {
@@ -107,6 +116,7 @@ async function load() {
     items = result.results;
     totalPages = Math.min(1000, result.total_pages);
     renderCards(items);
+    revealResults($('#grid'));
     $('#count').innerHTML = `<strong>${result.total_count.toLocaleString()}</strong> wallpapers${search ? ` matching “${escape(search)}”` : ''}`;
     if (!items.length) showMessage('search', 'No wallpapers found', 'Try another search or reset your filters.');
     $('#page').textContent = `Page ${page} of ${Math.max(1, totalPages)}`;
@@ -122,7 +132,10 @@ async function load() {
     retry.className = 'button'; retry.textContent = 'Try again'; retry.onclick = () => void load();
     $('#feedback').append(document.createElement('br'), retry);
   } finally {
-    if (version === request) $('.results').removeAttribute('aria-busy');
+    if (version === request) {
+      $('.results').removeAttribute('aria-busy');
+      $('#refresh').classList.remove('is-loading');
+    }
   }
 }
 
@@ -131,7 +144,20 @@ function toggleSaved(id: string) {
   if (!item) return;
   saved = isSaved(id) ? saved.filter(i => i.publishedfileid !== id) : [...saved, item];
   try { localStorage.setItem('paper-saved', JSON.stringify(saved)); } catch { $('#feedback').textContent = 'Your saved items could not be stored on this device.'; }
-  if (savedView) renderSaved(); else renderCards(items);
+  if (savedView) {
+    // Removed bookmarks must also disappear from this filtered collection.
+    const index = items.findIndex(item => item.publishedfileid === id);
+    renderSaved();
+    const remaining = $('#grid').querySelectorAll<HTMLButtonElement>('[data-save]');
+    remaining[Math.min(index, remaining.length - 1)]?.focus({ preventScroll: true });
+  } else {
+    const button = $('#grid').querySelector<HTMLButtonElement>(`[data-save="${CSS.escape(id)}"]`);
+    const active = isSaved(id);
+    button?.classList.toggle('saved', active);
+    button?.setAttribute('aria-pressed', String(active));
+    button?.setAttribute('aria-label', `${active ? 'Unsave' : 'Save'} ${item.title}`);
+    $('#saved-count').textContent = String(saved.length);
+  }
 }
 
 function showDetail(id: string) {
@@ -140,7 +166,22 @@ function showDetail(id: string) {
   const date = item.time_updated ? new Date(item.time_updated * 1000).toLocaleDateString() : 'Unknown';
   $('#detail-content').innerHTML = `<img class="detail-image" referrerpolicy="no-referrer" src="${escape(safeImage(item.preview_url))}" alt="${escape(item.title)}"><div class="detail-body"><h2>${escape(item.title)}</h2><p class="muted">Workshop ID ${escape(id)}</p><div class="stats"><div><small>Subscribers</small><b>${number(item.subscriptions)}</b></div><div><small>Votes</small><b>${number(item.total_votes)}</b></div><div><small>Size</small><b>${(Number(item.file_size || 0) / 1048576).toFixed(1)} MB</b></div></div><div class="tags">${item.tags.map(t => `<span>${escape(t.tag)}</span>`).join('')}</div><p class="muted">Updated ${escape(date)}</p><button id="open-steam" class="primary">Open in Steam Workshop ${icon('arrow')}</button><p id="open-error" role="status"></p></div>`;
   $('#open-steam').onclick = async () => { try { await invoke('open_workshop', { id }); } catch (error) { $('#open-error').textContent = String(error); } };
-  dialog.showModal();
+  const wasVisible = dialog.open;
+  dialog.inert = false;
+  dialog.removeAttribute('data-closing');
+  if (!dialog.open) dialog.showModal();
+  animateSurface(dialog, true, wasVisible, '--duration-dialog', () => dialog.close());
+}
+
+function closeDetail() {
+  if (!dialog.open || dialog.hasAttribute('data-closing')) return;
+  dialog.inert = true;
+  dialog.setAttribute('data-closing', '');
+  animateSurface(dialog, false, true, '--duration-panel', () => {
+    dialog.close();
+    dialog.inert = false;
+    dialog.removeAttribute('data-closing');
+  });
 }
 
 $('#grid').addEventListener('click', event => {
@@ -150,8 +191,12 @@ $('#grid').addEventListener('click', event => {
   const card = target.closest<HTMLElement>('[data-id]');
   if (card) showDetail(card.dataset.id!);
 });
-$('#close').onclick = () => dialog.close();
-dialog.addEventListener('click', e => { if (e.target === dialog) { const r = dialog.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close(); } });
+$('#close').onclick = closeDetail;
+dialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  closeDetail();
+});
+dialog.addEventListener('click', e => { if (e.target === dialog) { const r = dialog.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeDetail(); } });
 $('#search-form').onsubmit = e => { e.preventDefault(); search = $<HTMLInputElement>('#search').value.trim(); page = 1; void load(); };
 $('#sort').onchange = () => { sort = $<HTMLSelectElement>('#sort').value; savedView = false; syncNav(sort); page = 1; void load(); };
 function syncNav(view: string) {
@@ -179,17 +224,28 @@ function applyFilters() {
 }
 $('.filters').onchange = applyFilters;
 $('#reset').onclick = () => { document.querySelectorAll<HTMLInputElement>('[data-filter]').forEach(i => i.checked = false); for (const id of ['#genre', '#resolution']) $<HTMLSelectElement>(id).value = ''; applyFilters(); };
+let filtersOpen = false;
 function setFiltersOpen(open: boolean) {
-  $('.filters').hidden = !open;
+  if (open === filtersOpen) return;
+  filtersOpen = open;
+  const panel = $('.filters');
+  const wasVisible = !panel.hidden;
+  panel.hidden = false;
+  panel.inert = !open;
   $('#filters-toggle').setAttribute('aria-expanded', String(open));
+  // Anchor the scale to the button even when the filter panel changes width.
+  const trigger = $('#filters-toggle').getBoundingClientRect();
+  const bounds = panel.getBoundingClientRect();
+  panel.style.transformOrigin = `${trigger.left + trigger.width / 2 - bounds.left}px 0px`;
+  animateSurface(panel, open, wasVisible, '--duration-panel', () => { panel.hidden = true; });
   if (open) $('#reset').focus();
 }
-$('#filters-toggle').onclick = () => setFiltersOpen($('.filters').hidden);
+$('#filters-toggle').onclick = () => setFiltersOpen(!filtersOpen);
 document.addEventListener('click', event => {
   if (!(event.target as HTMLElement).closest('.filters, #filters-toggle')) setFiltersOpen(false);
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !$('.filters').hidden) {
+  if (event.key === 'Escape' && filtersOpen) {
     setFiltersOpen(false);
     $('#filters-toggle').focus();
   }
