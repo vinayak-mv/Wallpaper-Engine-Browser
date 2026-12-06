@@ -17,10 +17,20 @@ npm ci
 npm run tauri dev
 ```
 
-`npm run build` checks TypeScript and builds the frontend. `cargo test --manifest-path src-tauri/Cargo.toml` runs parser tests. Opening the Vite page in a regular browser displays the interface with a desktop-app status message because Steam requests run in Rust.
+`npm run build` checks TypeScript and builds the frontend. `cargo test --manifest-path src-tauri/Cargo.toml` runs the Workshop parser, folder-resolution, and ZIP-extraction tests. Opening the Vite page in a regular browser displays the interface with a desktop-app status message because Steam requests run in Rust.
 
 ## Steam integration
 
 Rust fetches `https://steamcommunity.com/workshop/browse/` for app 431960, sends search and filters as URL parameters, and reads listing data from Steam's `valve-ssr-data` script. A regression fixture contains two real listing records captured on December 6, 2026. Steam controls public visibility, moderation, and content filtering. Saved items are local bookmarks independent of Steam favorites.
 
-The public page format can change. Unexpected markup, HTTP failures, and rate limits produce a retryable error. This version shows creator thumbnails. Access to wallpaper downloads and rendering is outside this version's listing functionality.
+The public page format can change. Unexpected markup, HTTP failures, and rate limits produce a retryable error. This version shows creator thumbnails.
+
+## Downloads
+
+Open Settings, choose a destination, and enter the password for `workshop.insane.software`. Selecting a Wallpaper Engine root resolves to `projects\myprojects`. Selecting `projects` resolves to its `myprojects` subfolder, and selecting `myprojects` uses that folder directly. Other folders are used as custom destinations. The resolved destination appears after saving.
+
+The service password is kept in memory for the current app session. Folder preferences and completed-download metadata persist in the app data directory. The password is entered by the user and is never bundled with the app.
+
+Downloads run sequentially. The Rust worker submits a cloud job, polls the service with at least five seconds between requests, streams the completed ZIP to a temporary directory inside the destination, and extracts its single wallpaper folder. The Downloads page shows separate cloud and local progress. The local UI reads progress from Rust without polling the service itself.
+
+Extraction stages files before installing the folder, rejects unsafe ZIP paths and symbolic links, and leaves existing destination folders untouched. Successful downloads remove their ZIP. Each installed folder receives a `.paper-download.json` receipt, which allows completed downloads to be recovered into the local library after a restart. In-progress jobs are session-only and can be started again if the app closes. The app does not launch downloaded wallpaper code.

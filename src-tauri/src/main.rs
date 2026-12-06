@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod downloads;
 mod workshop;
 
+use std::sync::Arc;
 use std::time::Duration;
+use tauri::Manager;
 
 #[tauri::command]
 async fn browse_workshop(
@@ -48,8 +51,23 @@ fn main() {
         .build()
         .expect("HTTP client initialization failed");
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(client)
-        .invoke_handler(tauri::generate_handler![browse_workshop, open_workshop])
+        .setup(|app| {
+            app.manage(Arc::new(
+                downloads::Downloads::new(app.handle()).map_err(std::io::Error::other)?,
+            ));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            browse_workshop,
+            open_workshop,
+            downloads::download_snapshot,
+            downloads::choose_download_folder,
+            downloads::save_download_settings,
+            downloads::queue_download,
+            downloads::open_download_folder
+        ])
         .run(tauri::generate_context!())
         .expect("Could not start Paper");
 }

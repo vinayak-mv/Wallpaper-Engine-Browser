@@ -1,7 +1,9 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import './style.css';
 import { icon } from './icons';
-import { animateSurface, revealResults } from './motion';
+import { animateSurface, revealResults, animateFeedback, revealChip, canAnimate } from './motion';
+import { setupTitlebar } from './titlebar';
+import { setupDownloads } from './downloads';
 
 interface Item {
   publishedfileid: string; title: string; preview_url: string; creator: string;
@@ -33,21 +35,30 @@ app.innerHTML = `
   <span class="section-label">Browse</span>
   <nav aria-label="Browse"><button class="nav active" data-view="trend" aria-current="page">${icon('compass')}<span>Discover</span></button><button class="nav" data-view="mostrecent">${icon('clock')}<span>Recently added</span></button><button class="nav" data-view="totaluniquesubscribers">${icon('trend')}<span>Most subscribed</span></button><button class="nav" data-view="toprated">${icon('star')}<span>Top rated</span></button></nav>
   <span class="section-label">Library</span><button class="nav" data-view="saved">${icon('heart')}<span>Saved wallpapers</span><small id="saved-count">${saved.length}</small></button>
+  <button class="nav" id="downloads-nav" aria-label="Downloads">${icon('download')}<span>Downloads</span><small id="download-count">0</small></button>
+  <button class="nav" id="settings-nav" aria-label="Settings">${icon('settings')}<span>Settings</span></button>
   <div class="sidebar-bottom"><div class="source"><span class="status-dot"></span><div>Steam Workshop<small>Wallpaper Engine</small></div></div><button id="theme" class="theme-button" aria-label="Toggle color theme">${icon('sun')}<span>Switch appearance</span></button></div>
 </aside>
 <main>
+  <div id="browse-page">
   <header><span class="breadcrumb">Workshop <span>/</span> Wallpaper Engine</span><form id="search-form" role="search">${icon('search')}<input id="search" aria-label="Search Workshop" placeholder="Search wallpapers…" maxlength="200"><kbd>Ctrl K</kbd><button class="search-submit" type="submit" aria-label="Search wallpapers">${icon('right')}</button></form><button id="refresh" class="icon-button" title="Refresh listing" aria-label="Refresh listing">${icon('refresh')}</button></header>
-  <div class="page-heading"><div><p class="eyebrow">Wallpaper Engine Workshop</p><h1 id="heading">Discover wallpapers<span class="brand-dot">.</span></h1><p id="subtitle">Browse wallpapers from the Steam community.</p></div></div>
+  <div class="page-heading"><div class="heading-copy"><p class="eyebrow">Wallpaper Engine Workshop</p><h1 id="heading">Discover wallpapers<span class="brand-dot">.</span></h1><p id="subtitle">Browse wallpapers from the Steam community.</p></div><button id="featured" class="feature" hidden aria-label="View wallpaper details"></button></div>
   <div class="catalog"><aside id="filter-panel" class="filters" aria-label="Workshop filters" hidden><div class="filter-heading">Refine your search<button id="reset" class="text-button">Reset filters</button></div>
     <fieldset><legend>Wallpaper type</legend><div class="type-grid">${types.map(t => `<label class="type"><input type="checkbox" value="${t}" data-filter><span>${t}</span></label>`).join('')}</div></fieldset>
     <fieldset><legend>Genre</legend><select id="genre" aria-label="Genre"><option value="">All genres</option>${genres.map(g => `<option>${g}</option>`).join('')}</select></fieldset>
     <fieldset><legend>Resolution</legend><select id="resolution" aria-label="Resolution"><option value="">Any resolution</option><option>1920 x 1080</option><option>2560 x 1440</option><option>3840 x 2160</option><option>Dynamic resolution</option></select></fieldset>
     <fieldset><legend>Features</legend><label class="check"><input type="checkbox" value="Audio responsive" data-filter> Audio responsive</label><label class="check"><input type="checkbox" value="Customizable" data-filter> Customizable</label><label class="check"><input type="checkbox" value="Approved" data-filter> Approved</label></fieldset>
   </aside><section id="results" class="results" aria-label="Workshop results" tabindex="-1"><div class="toolbar"><span id="count" role="status" aria-live="polite">Connecting to Steam…</span><div class="toolbar-actions"><button id="filters-toggle" class="button" aria-expanded="false" aria-controls="filter-panel">${icon('filter')}<span>Filters</span><span id="filter-count" hidden></span></button><label class="sort-label">Sort by<select id="sort" aria-label="Sort wallpapers"><option value="trend">Trending this week</option><option value="mostrecent">Newest first</option><option value="totaluniquesubscribers">Most subscribed</option><option value="toprated">Top rated</option></select></label></div></div><div id="chips" aria-label="Active filters"></div><div id="feedback" role="status" aria-live="polite"></div><div id="grid" class="grid"></div><div class="pagination"><button id="previous" class="button">${icon('left')} Previous</button><span id="page"></span><button id="next" class="button">Next ${icon('right')}</button></div><footer class="catalog-footer">Thumbnails and item information from Steam Workshop.</footer></section></div>
+  </div>
 </main>
 <dialog id="detail" aria-label="Wallpaper details"><div class="detail-top"><span>Wallpaper details</span><button id="close" class="icon-button" aria-label="Close details">${icon('close')}</button></div><div id="detail-content"></div></dialog>`;
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const dialog = $<HTMLDialogElement>('#detail');
+setupTitlebar();
+const downloadUI = setupDownloads(id => items.find(item => item.publishedfileid === id), () => {
+  request++;
+  setFiltersOpen(false);
+});
 const isSaved = (id: string) => saved.some(i => i.publishedfileid === id);
 document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(button => {
   button.setAttribute('aria-label', button.querySelector('span')!.textContent!);
@@ -64,14 +75,38 @@ function renderCards(list: Item[]) {
     image.addEventListener('error', () => image.classList.add('failed'), { once: true });
     if (image.complete && image.naturalWidth === 0) image.classList.add('failed');
   });
+  downloadUI.decorateCards();
 }
+
+function renderFeatured(item?: Item) {
+  const feature = $('#featured');
+  feature.hidden = !item || savedView || Boolean(search) || tags.size > 0;
+  $('.page-heading').classList.toggle('has-feature', !feature.hidden);
+  if (feature.hidden || !item) return;
+  feature.dataset.id = item.publishedfileid;
+  feature.setAttribute('aria-label', `View details for ${item.title}`);
+  const type = item.tags.find(tag => types.includes(tag.tag))?.tag || 'Wallpaper';
+  feature.innerHTML = `<img src="${escape(safeImage(item.preview_url))}" alt="" referrerpolicy="no-referrer"><span class="feature-type">${escape(type)}</span><span class="feature-info"><span class="feature-title">${escape(item.title)}</span><span class="feature-meta">${number(item.subscriptions)} subscribers<span>View wallpaper ${icon('arrow')}</span></span></span>`;
+  feature.querySelector('img')?.addEventListener('error', () => {
+    feature.hidden = true;
+    $('.page-heading').classList.remove('has-feature');
+  }, { once: true });
+}
+$('#featured').onclick = () => {
+  const id = $('#featured').dataset.id;
+  if (id) showDetail(id);
+};
 
 function showMessage(symbol: string, title: string, message: string) {
   $('#feedback').innerHTML = `<div class="feedback-icon">${icon(symbol)}</div><h2>${escape(title)}</h2><p>${escape(message)}</p>`;
 }
 
 function renderChips() {
+  const previous = new Set([...$('#chips').querySelectorAll<HTMLElement>('[data-remove-tag]')].map(chip => chip.dataset.removeTag));
   $('#chips').innerHTML = [...tags].map(tag => `<button class="chip" data-remove-tag="${escape(tag)}" aria-label="Remove ${escape(tag)} filter">${escape(tag)}${icon('close')}</button>`).join('');
+  $('#chips').querySelectorAll<HTMLElement>('[data-remove-tag]').forEach(chip => {
+    if (!previous.has(chip.dataset.removeTag)) revealChip(chip);
+  });
   $('#filter-count').textContent = String(tags.size);
   $('#filter-count').hidden = tags.size === 0;
 }
@@ -88,9 +123,18 @@ function renderSaved() {
 }
 
 async function load() {
+  for (const id of ['#downloads-nav', '#settings-nav']) {
+    $(id).classList.remove('active');
+    $(id).removeAttribute('aria-current');
+  }
+  $('#browse-page').hidden = false;
+  $('#downloads-page').hidden = true;
+  $('#settings-page').hidden = true;
   const version = ++request;
   $('#feedback').textContent = '';
   renderChips();
+  $('#featured').hidden = true;
+  $('.page-heading').classList.toggle('has-feature', !savedView && !search && tags.size === 0);
   if (savedView) {
     $('.results').removeAttribute('aria-busy');
     $('#refresh').classList.remove('is-loading');
@@ -103,6 +147,7 @@ async function load() {
   $('#refresh').classList.add('is-loading');
   $('.pagination').hidden = true;
   if (!isTauri()) {
+    $('.page-heading').classList.remove('has-feature');
     $('#grid').innerHTML = '';
     $('#count').textContent = 'Desktop app required';
     showMessage('grid', 'Open Paper to browse wallpapers', 'Steam listings load in the desktop app. Launch Paper to search the Workshop and save your finds.');
@@ -116,6 +161,7 @@ async function load() {
     items = result.results;
     totalPages = Math.min(1000, result.total_pages);
     renderCards(items);
+    renderFeatured(items[0]);
     revealResults($('#grid'));
     $('#count').innerHTML = `<strong>${result.total_count.toLocaleString()}</strong> wallpapers${search ? ` matching “${escape(search)}”` : ''}`;
     if (!items.length) showMessage('search', 'No wallpapers found', 'Try another search or reset your filters.');
@@ -125,6 +171,7 @@ async function load() {
     $('.pagination').hidden = !items.length;
   } catch (error) {
     if (version !== request) return;
+    $('.page-heading').classList.remove('has-feature');
     $('#count').textContent = 'Could not load Workshop';
     $('#grid').innerHTML = '';
     showMessage('refresh', 'Workshop couldn’t load', String(error));
@@ -156,8 +203,11 @@ function toggleSaved(id: string) {
     button?.classList.toggle('saved', active);
     button?.setAttribute('aria-pressed', String(active));
     button?.setAttribute('aria-label', `${active ? 'Unsave' : 'Save'} ${item.title}`);
+    const heart = button?.querySelector('.icon');
+    if (heart) animateFeedback(heart);
     $('#saved-count').textContent = String(saved.length);
   }
+  animateFeedback($('#saved-count'));
 }
 
 function showDetail(id: string) {
@@ -166,6 +216,7 @@ function showDetail(id: string) {
   const date = item.time_updated ? new Date(item.time_updated * 1000).toLocaleDateString() : 'Unknown';
   $('#detail-content').innerHTML = `<img class="detail-image" referrerpolicy="no-referrer" src="${escape(safeImage(item.preview_url))}" alt="${escape(item.title)}"><div class="detail-body"><h2>${escape(item.title)}</h2><p class="muted">Workshop ID ${escape(id)}</p><div class="stats"><div><small>Subscribers</small><b>${number(item.subscriptions)}</b></div><div><small>Votes</small><b>${number(item.total_votes)}</b></div><div><small>Size</small><b>${(Number(item.file_size || 0) / 1048576).toFixed(1)} MB</b></div></div><div class="tags">${item.tags.map(t => `<span>${escape(t.tag)}</span>`).join('')}</div><p class="muted">Updated ${escape(date)}</p><button id="open-steam" class="primary">Open in Steam Workshop ${icon('arrow')}</button><p id="open-error" role="status"></p></div>`;
   $('#open-steam').onclick = async () => { try { await invoke('open_workshop', { id }); } catch (error) { $('#open-error').textContent = String(error); } };
+  downloadUI.decorateDetail(id);
   const wasVisible = dialog.open;
   dialog.inert = false;
   dialog.removeAttribute('data-closing');
@@ -177,7 +228,7 @@ function closeDetail() {
   if (!dialog.open || dialog.hasAttribute('data-closing')) return;
   dialog.inert = true;
   dialog.setAttribute('data-closing', '');
-  animateSurface(dialog, false, true, '--duration-panel', () => {
+  animateSurface(dialog, false, true, '--duration-exit', () => {
     dialog.close();
     dialog.inert = false;
     dialog.removeAttribute('data-closing');
@@ -262,6 +313,30 @@ $('#refresh').onclick = () => void load();
 $('#previous').onclick = () => { if (page > 1) { page--; void load(); } };
 $('#next').onclick = () => { if (page < totalPages) { page++; void load(); } };
 try { document.documentElement.dataset.theme = localStorage.getItem('paper-theme') || 'dark'; } catch { /* Default theme. */ }
-$('#theme').onclick = () => { const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = theme; try { localStorage.setItem('paper-theme', theme); } catch { /* Theme still applies for this session. */ } };
-document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !dialog.open) { e.preventDefault(); $('#search').focus(); } });
+let themeTransition: ViewTransition | undefined;
+document.addEventListener('keydown', () => themeTransition?.skipTransition(), true);
+matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', event => {
+  if (event.matches) themeTransition?.skipTransition();
+});
+$('#theme').onclick = () => {
+  const applyTheme = () => {
+    const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('paper-theme', theme); } catch { /* Theme still applies for this session. */ }
+  };
+  themeTransition?.skipTransition();
+  if (canAnimate() && document.startViewTransition) {
+    themeTransition = document.startViewTransition(applyTheme);
+  } else applyTheme();
+};
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !dialog.open) {
+    e.preventDefault();
+    if ($('#browse-page').hidden) {
+      syncNav(savedView ? 'saved' : sort);
+      void load();
+    }
+    $('#search').focus();
+  }
+});
 void load();

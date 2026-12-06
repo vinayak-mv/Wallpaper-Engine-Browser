@@ -11,7 +11,7 @@ pub struct BrowseQuery {
     pub tags: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Item {
     pub publishedfileid: String,
     pub title: String,
@@ -33,7 +33,7 @@ pub struct Item {
     pub tags: Vec<Tag>,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Tag {
     pub tag: String,
 }

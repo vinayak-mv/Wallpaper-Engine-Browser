@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "Paper — Wallpaper Engine Workshop", "width": 1360, "height": 900, "minWidth": 820, "minHeight": 600 }],
+    "windows": [{ "title": "Paper — Wallpaper Engine Workshop", "width": 1360, "height": 900, "minWidth": 820, "minHeight": 600, "decorations": false, "shadow": true }],
     "security": { "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'" }
   },
   "bundle": { "active": true, "targets": ["nsis"], "icon": ["icons/icon.ico"] }

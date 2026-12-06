@@ -29,7 +29,9 @@ jobs:
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - name: Build frontend
         run: npm run build
-      - name: Test Workshop parser
+      - name: Check production animation timing
+        run: npm run test:motion
+      - name: Test Rust backend
         run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Build Windows installer
         run: npm run tauri -- build
