@@ -17,12 +17,12 @@ export function setupNavigation(onLeave: () => void, onBack: (view: string) => v
 let returning = false;
 export function activeView() { return current; }
 export function restorePosition() {
-  window.scrollTo({ top: positions.get(current) || 0, behavior: 'instant' });
+  document.querySelector('main')!.scrollTo({ top: positions.get(current) || 0, behavior: 'instant' });
 }
 export function navigate(view: string, page: Page) {
   if (view !== current) {
     leave();
-    positions.set(current, window.scrollY);
+    positions.set(current, document.querySelector('main')!.scrollTop);
     if (!returning) history.push(current);
     current = view;
   }
