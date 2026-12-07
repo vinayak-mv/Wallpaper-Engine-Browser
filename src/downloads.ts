@@ -1,5 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { icon } from './icons';
+import { navigate } from './navigation';
 
 interface DownloadItem {
   publishedfileid: string;
@@ -24,8 +25,23 @@ interface Snapshot {
 }
 
 const escape = (text: string) => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-const bytes = (value: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value / 1048576) + ' MB';
 const active = (job: DownloadJob) => !['completed', 'failed'].includes(job.stage);
+
+function progress(job: DownloadJob) {
+  if (job.stage === 'completed') return 100;
+  if (job.stage === 'extracting') return 99;
+  if (job.stage === 'queued') return 0;
+  if (job.stage === 'local' || job.received > 0) {
+    return Math.min(99, 50 + (job.total ? job.received / job.total * 50 : 0));
+  }
+  return Math.max(0, Math.min(50, job.cloud_progress / 2));
+}
+
+function progressMarkup(job: DownloadJob) {
+  const value = Math.floor(progress(job));
+  const status = ({ queued: 'Queued', extracting: 'Finishing…', completed: 'Downloaded', failed: 'Download failed' } as Record<string, string>)[job.stage] || 'Downloading…';
+  return `<div class="download-progress"><label>${status}<span>${value}%</span></label><progress max="100" value="${value}" aria-label="Download progress"></progress></div>${job.stage === 'failed' ? `<p class="inline-error">${escape(job.message)}</p>` : ''}`;
+}
 
 export function setupDownloads(getItem: (id: string) => DownloadItem | undefined, onOpen: () => void) {
   let snapshot: Snapshot = { folder: null, has_password: false, jobs: [], records: [] };
@@ -36,9 +52,9 @@ export function setupDownloads(getItem: (id: string) => DownloadItem | undefined
   const main = document.querySelector('main')!;
   main.insertAdjacentHTML('beforeend', `
     <section id="downloads-page" class="utility-page" hidden aria-labelledby="downloads-heading">
-      <div class="utility-heading"><div><p class="eyebrow">Your library</p><h1 id="downloads-heading">Downloads<span class="brand-dot">.</span></h1><p class="muted">From the cloud queue to your wallpaper folder.</p></div><button class="button" data-open-settings>${icon('settings')} Settings</button></div>
+      <div class="utility-heading"><div><p class="eyebrow">Your library</p><h1 id="downloads-heading">Downloads<span class="brand-dot">.</span></h1><p class="muted">Your wallpapers, ready when you are.</p></div><button class="button" data-open-settings>${icon('settings')} Settings</button></div>
       <p id="downloads-error" class="inline-error" role="status"></p>
-      <div class="section-heading"><h2>Download queue</h2><span class="muted">Cloud checks every 5 seconds</span></div>
+      <div class="section-heading"><h2>Download queue</h2></div>
       <div id="download-queue"></div>
       <div class="section-heading"><h2>Downloaded wallpapers</h2><span id="installed-count" class="muted"></span></div>
       <div id="download-library"></div>
@@ -50,29 +66,22 @@ export function setupDownloads(getItem: (id: string) => DownloadItem | undefined
           <label class="sr-only" for="download-folder">Download folder</label><div class="folder-picker"><input id="download-folder" type="text" placeholder="Choose a download folder" readonly><button id="choose-folder" type="button" class="button">${icon('folder')} Browse</button></div>
           <p id="resolved-folder" class="setting-description"></p>
         </fieldset>
-        <fieldset><legend>Download service</legend><p class="setting-description">Downloads are prepared by workshop.insane.software. Enter its password to use the service.</p><label for="service-password">Service password</label><input id="service-password" type="password" autocomplete="off" placeholder="Enter service password"><p class="setting-description">The password stays in memory for this app session. It is sent only to the download service.</p></fieldset>
+        <fieldset><legend>Download service</legend><p class="setting-description">Downloads are prepared by workshop.insane.software. Enter its password to use the service.</p><label for="service-password">Service password</label><input id="service-password" type="password" autocomplete="off" placeholder="Enter service password"></fieldset>
         <p id="settings-message" class="inline-error" role="status"></p><div><button id="save-settings" class="primary" type="submit">Save settings</button></div>
       </form>
     </section>`);
   const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 
   function openPage(page: 'downloads' | 'settings') {
+    const detail = $<HTMLDialogElement>('#detail');
+    if (detail.open) detail.close();
     onOpen();
-    $('#browse-page').hidden = true;
-    $('#downloads-page').hidden = page !== 'downloads';
-    $('#settings-page').hidden = page !== 'settings';
-    document.querySelectorAll<HTMLElement>('.nav').forEach(button => {
-      const selected = button.id === `${page}-nav`;
-      button.classList.toggle('active', selected);
-      if (selected) button.setAttribute('aria-current', 'page');
-      else button.removeAttribute('aria-current');
-    });
+    navigate(page, page);
     if (page === 'settings') {
       $<HTMLInputElement>('#download-folder').value = snapshot.folder || '';
       $('#resolved-folder').textContent = snapshot.folder ? `Current destination · ${snapshot.folder}` : 'No download folder selected.';
-      $<HTMLInputElement>('#service-password').placeholder = snapshot.has_password ? 'Password is set for this session' : 'Enter service password';
+      $<HTMLInputElement>('#service-password').placeholder = snapshot.has_password ? 'Saved password' : 'Enter service password';
     }
-    window.scrollTo({ top: 0 });
   }
 
   function paintButtons() {
@@ -86,6 +95,11 @@ export function setupDownloads(getItem: (id: string) => DownloadItem | undefined
     });
     const count = snapshot.jobs.filter(active).length;
     $('#download-count').textContent = String(count || snapshot.records.length);
+    document.querySelectorAll<HTMLElement>('[data-download-progress]').forEach(container => {
+      const job = snapshot.jobs.find(job => job.item.publishedfileid === container.dataset.downloadProgress);
+      container.hidden = !job;
+      container.innerHTML = job ? progressMarkup(job) : '';
+    });
   }
 
   function render() {
@@ -93,10 +107,7 @@ export function setupDownloads(getItem: (id: string) => DownloadItem | undefined
     const retryFocus = focused?.dataset.retryDownload;
     const folderFocus = focused?.dataset.openFolder;
     $('#download-queue').innerHTML = snapshot.jobs.length ? [...snapshot.jobs].reverse().map(job => {
-      const local = job.total ? Math.min(100, job.received / job.total * 100) : 0;
-      const cloud = Math.max(0, Math.min(100, job.cloud_progress));
-      const localFinished = ['extracting', 'completed'].includes(job.stage);
-      return `<article class="download-row"><div class="download-row-title"><h3>${escape(job.item.title)}</h3><span class="download-stage ${job.stage === 'failed' ? 'failed' : ''}">${escape(job.stage)}</span></div><p class="download-message">${escape(job.message)}</p><div class="download-progress"><div><label>Cloud preparation <span>${Math.round(cloud)}%</span></label><progress max="100" value="${cloud}" aria-label="Cloud preparation"></progress></div><div><label>Local download <span>${localFinished ? '100%' : job.total ? Math.round(local) + '%' : bytes(job.received)}</span></label><progress max="100" ${job.stage === 'local' && !job.total ? '' : `value="${localFinished ? 100 : local}"`} aria-label="Local download"></progress><small>${bytes(job.received)}${job.total ? ` / ${bytes(job.total)}` : ''}</small></div></div>${job.stage === 'failed' ? `<button class="button" data-retry-download="${escape(job.item.publishedfileid)}">Retry download</button>` : ''}</article>`;
+      return `<article class="download-row"><div class="download-row-title"><h3>${escape(job.item.title)}</h3></div>${progressMarkup(job)}${job.stage === 'failed' ? `<button class="button" data-retry-download="${escape(job.item.publishedfileid)}">Retry download</button>` : ''}</article>`;
     }).join('') : '<div class="utility-empty">Downloads you start will appear here.</div>';
     $('#installed-count').textContent = `${snapshot.records.length} installed`;
     $('#download-library').innerHTML = snapshot.records.length ? [...snapshot.records].reverse().map(record => `<article class="installed-row"><div><h3>${escape(record.item.title)}</h3><p>${escape(record.folder)}</p><small>Downloaded ${new Date(record.completed_at * 1000).toLocaleDateString()}</small></div><button class="button" data-open-folder="${escape(record.item.publishedfileid)}">${icon('folder')} Open folder</button></article>`).join('') : '<div class="utility-empty">Completed downloads will appear here after extraction.</div>';
@@ -134,14 +145,37 @@ export function setupDownloads(getItem: (id: string) => DownloadItem | undefined
     }
     submitting.add(id);
     revision++;
+    $('#downloads-error').textContent = '';
+    const detailError = document.querySelector<HTMLElement>('[data-download-error]');
+    if (detailError) detailError.textContent = '';
     paintButtons();
     try {
       snapshot = await invoke<Snapshot>('queue_download', { item });
-      openPage('downloads');
       render();
       schedule();
-    } catch (error) { $('#downloads-error').textContent = String(error); openPage('downloads'); }
+    } catch (error) {
+      $('#downloads-error').textContent = String(error);
+      const detailError = document.querySelector<HTMLElement>('[data-download-error]');
+      if ($<HTMLDialogElement>('#detail').open && detailError) detailError.textContent = String(error);
+      else showNotice(String(error));
+    }
     finally { submitting.delete(id); paintButtons(); }
+  }
+
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  function showNotice(message: string) {
+    let notice = document.querySelector<HTMLElement>('#download-notice');
+    if (!notice) {
+      notice = document.createElement('div');
+      notice.id = 'download-notice';
+      notice.className = 'download-notice';
+      notice.setAttribute('role', 'status');
+      document.body.append(notice);
+    }
+    clearTimeout(noticeTimer);
+    notice.textContent = message;
+    notice.hidden = false;
+    noticeTimer = setTimeout(() => { notice.hidden = true; }, 8000);
   }
 
   function decorateCards() {
@@ -153,14 +187,12 @@ export function setupDownloads(getItem: (id: string) => DownloadItem | undefined
     paintButtons();
   }
   function decorateDetail(id: string) {
-    $('#open-steam').insertAdjacentHTML('beforebegin', `<button class="primary detail-download" data-download-id="${escape(id)}"></button>`);
+    $('#open-steam').insertAdjacentHTML('beforebegin', `<button class="primary detail-download" data-download-id="${escape(id)}"></button><div class="detail-download-progress" data-download-progress="${escape(id)}" hidden></div><p class="inline-error" data-download-error role="status"></p>`);
     paintButtons();
   }
   document.addEventListener('click', event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-download-id], [data-retry-download]');
     if (button && !button.disabled) {
-      // Release the modal's focus/inert state before navigating to settings/queue.
-      $<HTMLDialogElement>('#detail').close();
       void start(button.dataset.downloadId || button.dataset.retryDownload!);
     }
     if ((event.target as HTMLElement).closest('[data-open-settings]')) openPage('settings');
@@ -185,7 +217,7 @@ export function setupDownloads(getItem: (id: string) => DownloadItem | undefined
       const password = $<HTMLInputElement>('#service-password').value.trim();
       snapshot = await invoke<Snapshot>('save_download_settings', { folder: $<HTMLInputElement>('#download-folder').value, password: password || null });
       $<HTMLInputElement>('#service-password').value = '';
-      $<HTMLInputElement>('#service-password').placeholder = snapshot.has_password ? 'Password is set for this session' : 'Enter service password';
+      $<HTMLInputElement>('#service-password').placeholder = snapshot.has_password ? 'Saved password' : 'Enter service password';
       $<HTMLInputElement>('#download-folder').value = snapshot.folder || '';
       $('#resolved-folder').textContent = `Resolved destination · ${snapshot.folder}`;
       $('#settings-message').textContent = 'Settings saved.';
@@ -194,5 +226,5 @@ export function setupDownloads(getItem: (id: string) => DownloadItem | undefined
     finally { button.disabled = false; }
   };
   void refresh();
-  return { decorateCards, decorateDetail };
+  return { decorateCards, decorateDetail, openPage };
 }

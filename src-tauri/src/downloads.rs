@@ -15,6 +15,19 @@ use tokio::io::AsyncWriteExt;
 const SERVICE: &str = "https://workshop.insane.software";
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
+fn service_credential() -> Result<keyring::Entry, String> {
+    keyring::Entry::new("PaperWorkshopBrowser", "workshop.insane.software")
+        .map_err(|e| format!("Could not access saved service password: {e}"))
+}
+
+fn saved_password() -> Result<String, String> {
+    match service_credential()?.get_password() {
+        Ok(password) => Ok(password),
+        Err(keyring::Error::NoEntry) => Ok(String::new()),
+        Err(e) => Err(format!("Could not read saved service password: {e}")),
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Library {
     folder: Option<PathBuf>,
@@ -86,7 +99,7 @@ impl Downloads {
         let manager = Self {
             inner: Mutex::new(Inner {
                 library,
-                password: String::new(),
+                password: saved_password()?,
                 tasks: vec![],
                 working: false,
             }),
@@ -599,7 +612,13 @@ pub async fn save_download_settings(
             manager.persist(&library)?;
             inner.library = library;
             if let Some(password) = password {
-                inner.password = password.trim().to_string();
+                let password = password.trim();
+                if !password.is_empty() {
+                    service_credential()?
+                        .set_password(password)
+                        .map_err(|e| format!("Could not save service password: {e}"))?;
+                    inner.password = password.to_string();
+                }
             }
         }
         manager.reconcile()?;

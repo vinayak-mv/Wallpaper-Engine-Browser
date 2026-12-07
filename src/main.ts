@@ -4,6 +4,7 @@ import { icon } from './icons';
 import { animateSurface, revealResults, animateFeedback, revealChip, canAnimate } from './motion';
 import { setupTitlebar } from './titlebar';
 import { setupDownloads } from './downloads';
+import { activeView, navigate, restorePosition, setupNavigation } from './navigation';
 
 interface Item {
   publishedfileid: string; title: string; preview_url: string; creator: string;
@@ -25,6 +26,9 @@ let search = '';
 let sort = 'trend';
 let savedView = false;
 const tags = new Set<string>();
+interface BrowseState { page: number; search: string; sort: string; tags: string[]; listing: Listing | null }
+const browseStates = new Map<string, BrowseState>();
+let listing: Listing | null = null;
 let saved: Item[] = [];
 try { const value: unknown = JSON.parse(localStorage.getItem('paper-saved') || '[]'); if (Array.isArray(value)) saved = value.filter((i): i is Item => typeof i?.publishedfileid === 'string' && typeof i?.title === 'string' && Array.isArray(i?.tags)); } catch { /* A damaged preference resets to empty. */ }
 
@@ -40,15 +44,15 @@ app.innerHTML = `
   <div class="sidebar-bottom"><div class="source"><span class="status-dot"></span><div>Steam Workshop<small>Wallpaper Engine</small></div></div><button id="theme" class="theme-button" aria-label="Toggle color theme">${icon('sun')}<span>Switch appearance</span></button></div>
 </aside>
 <main>
+  <header><div class="header-navigation"></div><form id="search-form" role="search">${icon('search')}<input id="search" aria-label="Search Workshop" placeholder="Search wallpapers…" maxlength="200"><kbd>Ctrl K</kbd><button class="search-submit" type="submit" aria-label="Search wallpapers">${icon('right')}</button></form><button id="refresh" class="icon-button" title="Refresh listing" aria-label="Refresh listing">${icon('refresh')}</button></header>
   <div id="browse-page">
-  <header><span class="breadcrumb">Workshop <span>/</span> Wallpaper Engine</span><form id="search-form" role="search">${icon('search')}<input id="search" aria-label="Search Workshop" placeholder="Search wallpapers…" maxlength="200"><kbd>Ctrl K</kbd><button class="search-submit" type="submit" aria-label="Search wallpapers">${icon('right')}</button></form><button id="refresh" class="icon-button" title="Refresh listing" aria-label="Refresh listing">${icon('refresh')}</button></header>
   <div class="page-heading"><div class="heading-copy"><p class="eyebrow">Wallpaper Engine Workshop</p><h1 id="heading">Discover wallpapers<span class="brand-dot">.</span></h1><p id="subtitle">Browse wallpapers from the Steam community.</p></div><button id="featured" class="feature" hidden aria-label="View wallpaper details"></button></div>
   <div class="catalog"><aside id="filter-panel" class="filters" aria-label="Workshop filters" hidden><div class="filter-heading">Refine your search<button id="reset" class="text-button">Reset filters</button></div>
     <fieldset><legend>Wallpaper type</legend><div class="type-grid">${types.map(t => `<label class="type"><input type="checkbox" value="${t}" data-filter><span>${t}</span></label>`).join('')}</div></fieldset>
     <fieldset><legend>Genre</legend><select id="genre" aria-label="Genre"><option value="">All genres</option>${genres.map(g => `<option>${g}</option>`).join('')}</select></fieldset>
     <fieldset><legend>Resolution</legend><select id="resolution" aria-label="Resolution"><option value="">Any resolution</option><option>1920 x 1080</option><option>2560 x 1440</option><option>3840 x 2160</option><option>Dynamic resolution</option></select></fieldset>
     <fieldset><legend>Features</legend><label class="check"><input type="checkbox" value="Audio responsive" data-filter> Audio responsive</label><label class="check"><input type="checkbox" value="Customizable" data-filter> Customizable</label><label class="check"><input type="checkbox" value="Approved" data-filter> Approved</label></fieldset>
-  </aside><section id="results" class="results" aria-label="Workshop results" tabindex="-1"><div class="toolbar"><span id="count" role="status" aria-live="polite">Connecting to Steam…</span><div class="toolbar-actions"><button id="filters-toggle" class="button" aria-expanded="false" aria-controls="filter-panel">${icon('filter')}<span>Filters</span><span id="filter-count" hidden></span></button><label class="sort-label">Sort by<select id="sort" aria-label="Sort wallpapers"><option value="trend">Trending this week</option><option value="mostrecent">Newest first</option><option value="totaluniquesubscribers">Most subscribed</option><option value="toprated">Top rated</option></select></label></div></div><div id="chips" aria-label="Active filters"></div><div id="feedback" role="status" aria-live="polite"></div><div id="grid" class="grid"></div><div class="pagination"><button id="previous" class="button">${icon('left')} Previous</button><span id="page"></span><button id="next" class="button">Next ${icon('right')}</button></div><footer class="catalog-footer">Thumbnails and item information from Steam Workshop.</footer></section></div>
+  </aside><section id="results" class="results" aria-label="Workshop results" tabindex="-1"><div class="toolbar"><span id="count" role="status" aria-live="polite">Connecting to Steam…</span><div class="toolbar-actions"><button id="filters-toggle" class="button" aria-expanded="false" aria-controls="filter-panel">${icon('filter')}<span>Filters</span><span id="filter-count" hidden></span></button><label class="sort-label">Sort by<select id="sort" aria-label="Sort wallpapers"><option value="trend">Trending this week</option><option value="mostrecent">Newest first</option><option value="totaluniquesubscribers">Most subscribed</option><option value="toprated">Top rated</option></select></label></div></div><div id="chips" aria-label="Active filters"></div><div id="feedback" role="status" aria-live="polite"></div><div id="grid" class="grid"></div><nav class="pagination" aria-label="Wallpaper pages"><button id="previous" class="button">${icon('left')} Previous</button><div id="page" class="page-links"></div><button id="next" class="button">Next ${icon('right')}</button><div class="pagination-details"><span id="page-summary" role="status"></span><form id="page-jump" class="page-jump"><label for="jump-page">Go to page</label><input id="jump-page" type="number" min="1" max="1000" required aria-label="Go to page"><button class="button" type="submit">Go</button></form></div></nav><footer class="catalog-footer">Thumbnails and item information from Steam Workshop.</footer></section></div>
   </div>
 </main>
 <dialog id="detail" aria-label="Wallpaper details"><div class="detail-top"><span>Wallpaper details</span><button id="close" class="icon-button" aria-label="Close details">${icon('close')}</button></div><div id="detail-content"></div></dialog>`;
@@ -56,8 +60,11 @@ const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.qu
 const dialog = $<HTMLDialogElement>('#detail');
 setupTitlebar();
 const downloadUI = setupDownloads(id => items.find(item => item.publishedfileid === id), () => {
-  request++;
   setFiltersOpen(false);
+});
+setupNavigation(rememberBrowse, view => {
+  if (view === 'downloads' || view === 'settings') downloadUI.openPage(view);
+  else switchBrowse(view);
 });
 const isSaved = (id: string) => saved.some(i => i.publishedfileid === id);
 document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(button => {
@@ -122,15 +129,77 @@ function renderSaved() {
   $('.pagination').hidden = true;
 }
 
-async function load() {
-  for (const id of ['#downloads-nav', '#settings-nav']) {
-    $(id).classList.remove('active');
-    $(id).removeAttribute('aria-current');
+function renderPagination() {
+  const pages = new Set([1, 2, 3, 10, 20, totalPages, page - 1, page, page + 1, (Math.floor(page / 10) + 1) * 10]);
+  const links = [...pages].filter(value => value >= 1 && value <= totalPages).sort((a, b) => a - b);
+  let previous = 0;
+  $('#page').innerHTML = links.map(value => {
+    const gap = previous && value - previous > 1 ? '<span class="page-gap" aria-hidden="true">…</span>' : '';
+    previous = value;
+    return `${gap}<button class="page-number" data-page="${value}" aria-label="Page ${value}" ${value === page ? 'aria-current="page"' : ''}>${value}</button>`;
+  }).join('');
+  $('#page-summary').textContent = `Page ${page} of ${Math.max(1, totalPages)}`;
+  $<HTMLInputElement>('#jump-page').max = String(Math.max(1, totalPages));
+  $<HTMLInputElement>('#jump-page').value = '';
+  $<HTMLButtonElement>('#previous').disabled = page <= 1;
+  $<HTMLButtonElement>('#next').disabled = page >= totalPages;
+  $('.pagination').hidden = !items.length;
+}
+
+function renderListing(result: Listing, animate = true) {
+  items = result.results;
+  totalPages = Math.min(1000, result.total_pages);
+  $('#feedback').textContent = '';
+  renderCards(items);
+  renderFeatured(items[0]);
+  if (animate) revealResults($('#grid'));
+  $('#count').innerHTML = `<strong>${result.total_count.toLocaleString()}</strong> wallpapers${search ? ` matching “${escape(search)}”` : ''}`;
+  if (!items.length) showMessage('search', 'No wallpapers found', 'Try another search or reset your filters.');
+  renderPagination();
+  $('.results').removeAttribute('aria-busy');
+  $('#refresh').classList.remove('is-loading');
+}
+
+function rememberBrowse() {
+  if ($('#browse-page').hidden) return;
+  browseStates.set(savedView ? 'saved' : sort, { page, search, sort, tags: [...tags], listing });
+}
+
+function switchBrowse(view: string) {
+  if (activeView() === view && !$('#browse-page').hidden) return;
+  navigate(view, 'browse');
+  const state = browseStates.get(view);
+  savedView = view === 'saved';
+  sort = state?.sort || (savedView ? 'trend' : view);
+  page = state?.page || 1;
+  search = state?.search || '';
+  tags.clear();
+  state?.tags.forEach(tag => tags.add(tag));
+  $<HTMLInputElement>('#search').value = search;
+  $<HTMLSelectElement>('#sort').value = sort;
+  document.querySelectorAll<HTMLInputElement>('[data-filter]').forEach(input => { input.checked = tags.has(input.value); });
+  for (const id of ['#genre', '#resolution']) {
+    const select = $<HTMLSelectElement>(id);
+    select.value = [...select.options].find(option => tags.has(option.value))?.value || '';
   }
-  $('#browse-page').hidden = false;
-  $('#downloads-page').hidden = true;
-  $('#settings-page').hidden = true;
+  syncNav(view);
+  renderChips();
+  listing = state?.listing || null;
+  request++;
+  if (savedView) {
+    $('.results').removeAttribute('aria-busy');
+    $('#refresh').classList.remove('is-loading');
+    renderFeatured();
+    renderSaved();
+    restorePosition();
+  }
+  else if (listing) { renderListing(listing, false); restorePosition(); }
+  else void load().then(() => { if (activeView() === view) restorePosition(); });
+}
+
+async function load() {
   const version = ++request;
+  listing = null;
   $('#feedback').textContent = '';
   renderChips();
   $('#featured').hidden = true;
@@ -158,17 +227,9 @@ async function load() {
   try {
     const result = await invoke<Listing>('browse_workshop', { query: { search, sort, page, tags: [...tags] } });
     if (version !== request) return;
-    items = result.results;
-    totalPages = Math.min(1000, result.total_pages);
-    renderCards(items);
-    renderFeatured(items[0]);
-    revealResults($('#grid'));
-    $('#count').innerHTML = `<strong>${result.total_count.toLocaleString()}</strong> wallpapers${search ? ` matching “${escape(search)}”` : ''}`;
-    if (!items.length) showMessage('search', 'No wallpapers found', 'Try another search or reset your filters.');
-    $('#page').textContent = `Page ${page} of ${Math.max(1, totalPages)}`;
-    $<HTMLButtonElement>('#previous').disabled = page <= 1;
-    $<HTMLButtonElement>('#next').disabled = page >= totalPages;
-    $('.pagination').hidden = !items.length;
+    listing = result;
+    renderListing(result);
+    browseStates.set(savedView ? 'saved' : sort, { page, search, sort, tags: [...tags], listing });
   } catch (error) {
     if (version !== request) return;
     $('.page-heading').classList.remove('has-feature');
@@ -249,7 +310,7 @@ dialog.addEventListener('cancel', event => {
 });
 dialog.addEventListener('click', e => { if (e.target === dialog) { const r = dialog.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeDetail(); } });
 $('#search-form').onsubmit = e => { e.preventDefault(); search = $<HTMLInputElement>('#search').value.trim(); page = 1; void load(); };
-$('#sort').onchange = () => { sort = $<HTMLSelectElement>('#sort').value; savedView = false; syncNav(sort); page = 1; void load(); };
+$('#sort').onchange = () => switchBrowse($<HTMLSelectElement>('#sort').value);
 function syncNav(view: string) {
   document.querySelectorAll<HTMLElement>('[data-view]').forEach(b => {
     b.classList.toggle('active', b.dataset.view === view);
@@ -261,10 +322,7 @@ function syncNav(view: string) {
   $<HTMLSelectElement>('#sort').disabled = view === 'saved';
 }
 document.querySelectorAll<HTMLElement>('[data-view]').forEach(b => b.onclick = () => {
-  savedView = b.dataset.view === 'saved';
-  if (!savedView) sort = b.dataset.view!;
-  $<HTMLSelectElement>('#sort').value = sort;
-  syncNav(b.dataset.view!); page = 1; void load();
+  switchBrowse(b.dataset.view!);
 });
 $('.brand').onclick = e => { e.preventDefault(); document.querySelector<HTMLButtonElement>('[data-view="trend"]')!.click(); };
 function applyFilters() {
@@ -310,8 +368,23 @@ $('#chips').onclick = event => {
   applyFilters();
 };
 $('#refresh').onclick = () => void load();
-$('#previous').onclick = () => { if (page > 1) { page--; void load(); } };
-$('#next').onclick = () => { if (page < totalPages) { page++; void load(); } };
+function goToPage(value: number) {
+  if (!Number.isInteger(value) || value < 1 || value > totalPages || value === page) return;
+  page = value;
+  void load();
+  $('#results').scrollIntoView({ block: 'start', behavior: 'instant' });
+  $('#results').focus({ preventScroll: true });
+}
+$('#previous').onclick = () => goToPage(page - 1);
+$('#next').onclick = () => goToPage(page + 1);
+$('#page').onclick = event => {
+  const button = (event.target as HTMLElement).closest<HTMLElement>('[data-page]');
+  if (button) goToPage(Number(button.dataset.page));
+};
+$('#page-jump').onsubmit = event => {
+  event.preventDefault();
+  goToPage(Number($<HTMLInputElement>('#jump-page').value));
+};
 try { document.documentElement.dataset.theme = localStorage.getItem('paper-theme') || 'dark'; } catch { /* Default theme. */ }
 let themeTransition: ViewTransition | undefined;
 document.addEventListener('keydown', () => themeTransition?.skipTransition(), true);
@@ -333,8 +406,7 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !dialog.open) {
     e.preventDefault();
     if ($('#browse-page').hidden) {
-      syncNav(savedView ? 'saved' : sort);
-      void load();
+      switchBrowse(savedView ? 'saved' : sort);
     }
     $('#search').focus();
   }
