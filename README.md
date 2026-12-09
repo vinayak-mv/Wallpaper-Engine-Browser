@@ -1,46 +1,79 @@
-# Paper
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="72" height="72" alt="Paper logo">
+</p>
 
-A Windows Wallpaper Engine Workshop listing browser built with Rust, Tauri 2, TypeScript, and Vite. The interface follows the supplied Materialgram HTML reference's warm graphite palette and sidebar/catalog layout.
+<h1 align="center">paper.</h1>
 
-Search public Workshop listings, sort by trend, newest, subscribers, or rating, filter by type, genre, resolution, and features, inspect creator thumbnails and metadata, bookmark items locally, and open an item on Steam. Browsing uses Steam's public HTML and needs no Steam login or API key.
+<p align="center">
+  Browse the Wallpaper Engine Workshop. Find your next desktop.
+</p>
 
-## Download a Windows build
+<p align="center">
+  <strong>Windows</strong> &nbsp;·&nbsp; Rust + Tauri &nbsp;·&nbsp; Dark & light themes
+</p>
 
-Push this project to a GitHub repository on `main` or `master`. Under **Actions → Build Windows app**, select a run and download **Paper-Windows-x64** from its artifacts. The workflow also supports **Run workflow**, pull requests, and version tags. The artifact contains an NSIS installer and a standalone executable. These builds are unsigned. Windows needs WebView2, which the installer can install when missing.
+<p align="center">
+  <a href="https://github.com/vinayak-mv/Wallpaper-Engine-Browser/releases/latest"><strong>Download Paper ↗</strong></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://github.com/vinayak-mv/Wallpaper-Engine-Browser/issues">Report an issue</a>
+</p>
 
-Published installers and standalone executables are available on the repository's Releases page. To publish a version, align the versions in `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`, add `.github/release-notes/vVERSION.md`, and push the matching `vVERSION` tag. After validation, tests, and the Windows build pass, the workflow uploads both executables and `SHA256SUMS.txt`, then publishes the release. It keeps the release as a draft until all files have uploaded.
+![Paper in light mode, showing Workshop search results for Spider-Verse wallpapers](screenshots/home-light.png)
 
-## Development
+<details>
+<summary><strong>More screenshots</strong></summary>
 
-Use Node.js 22, Rust stable, and Tauri's Windows prerequisites, including Microsoft C++ Build Tools and WebView2.
+**Your favorites, in dark mode**
+
+![Saved wallpapers in Paper's dark theme](screenshots/saved-dark.png)
+
+**Wallpaper details at a glance**
+
+![Wallpaper details drawer with thumbnail, tags, file size, and download button](screenshots/wallpaper-info-light.png)
+
+</details>
+
+---
+
+## Find something worth keeping
+
+- **Explore the Workshop.** Discover trending wallpapers, new uploads, and community favorites.
+- **Narrow it down.** Search and filter by type, genre, resolution, and features.
+- **Save your favorites.** Keep a collection that stays with you across restarts.
+- **Pick up where you left off.** Return to the same page, filters, and scroll position.
+- **Download in the background.** Follow progress while you browse. Paper extracts the files for you.
+- **Make it yours.** Switch between dark and light themes.
+
+## Get started
+
+1. Download the **Windows x64 installer** or **standalone executable** from [Releases](https://github.com/vinayak-mv/Wallpaper-Engine-Browser/releases/latest).
+2. Open Paper and start browsing. No Steam login is needed to browse.
+3. To download wallpapers, open **Settings**, choose your destination, and enter the download service password.
+
+Select your Wallpaper Engine folder and Paper finds `projects\myprojects` automatically. Your password is remembered securely in Windows Credential Manager.
+
+Paper displays creator-uploaded thumbnails. Downloading uses [workshop.insane.software](https://workshop.insane.software/) and requires its password.
+
+<details>
+<summary><strong>Build it yourself</strong></summary>
+
+Use Node.js 22, Rust, and the Windows C++ Build Tools. WebView2 is required to run the app.
 
 ```sh
+git clone https://github.com/vinayak-mv/Wallpaper-Engine-Browser.git
+cd Wallpaper-Engine-Browser
 npm ci
 npm run tauri dev
 ```
 
-`npm run build` checks TypeScript and builds the frontend. `cargo test --manifest-path src-tauri/Cargo.toml` runs the Workshop parser, folder-resolution, ZIP-extraction, and preference recovery tests. Opening the Vite page in a regular browser displays the interface with a desktop-app status message because Steam requests run in Rust.
+</details>
 
-## Local data
+## Contributing
 
-Paper stores favorites, appearance, the last selected tab, per-tab page/search/filter settings, and scroll positions in `%APPDATA%\io.paper.workshopbrowser\preferences.json`. It uses a versioned format, serializes updates, writes a temporary file and syncs it before replacement, and keeps the previous valid generation as `preferences.json.bak`. If the main file is damaged, Paper restores the backup. If neither file can be read, both are preserved and the app reports the problem instead of overwriting them with empty preferences.
+Found a bug or have an idea? [Open an issue](https://github.com/vinayak-mv/Wallpaper-Engine-Browser/issues). Fixes and improvements are welcome through pull requests.
 
-Favorites are confirmed only after saving succeeds. Browsing preferences autosave after activity settles and flush before the desktop window closes. Existing `paper-saved` and `paper-theme` WebView preferences migrate automatically on first launch; legacy keys are removed only after the replacement file is saved. Browser previews use separate browser storage and do not share desktop data.
+---
 
-Download folder preferences and installed-item records remain in `library.json` in the same app data directory. The service password remains in Windows Credential Manager. Copy the JSON files together to back up favorites, preferences, and download history; the password must be entered separately on another Windows account or computer.
-
-## Steam integration
-
-Rust fetches `https://steamcommunity.com/workshop/browse/` for app 431960, sends search and filters as URL parameters, and reads listing data from Steam's `valve-ssr-data` script. A regression fixture contains two real listing records captured on December 6, 2026. Steam controls public visibility, moderation, and content filtering. Saved items are local bookmarks independent of Steam favorites.
-
-The public page format can change. Unexpected markup, HTTP failures, and rate limits produce a retryable error. This version shows creator thumbnails.
-
-## Downloads
-
-Open Settings, choose a destination, and enter the password for `workshop.insane.software`. Selecting a Wallpaper Engine root resolves to `projects\myprojects`. Selecting `projects` resolves to its `myprojects` subfolder, and selecting `myprojects` uses that folder directly. Other folders are used as custom destinations. The resolved destination appears after saving.
-
-The service password is saved in Windows Credential Manager and restored when Paper starts. Leaving the password field empty keeps the saved password. Folder preferences and completed-download metadata persist in the app data directory. The password is entered by the user and is never bundled with the app.
-
-Downloads run sequentially in the background without changing the current page or closing wallpaper details. The Rust worker submits a cloud job, polls the service with at least five seconds between requests, streams the completed ZIP to a temporary directory inside the destination, and extracts its single wallpaper folder. Wallpaper details and the Downloads page show one progress bar, with service preparation covering 0–50% and the local transfer covering 50–99%. Completion reaches 100% after extraction. The UI reads progress from Rust without polling the service itself.
-
-Extraction stages files before installing the folder, rejects unsafe ZIP paths and symbolic links, and leaves existing destination folders untouched. Successful downloads remove their ZIP. Each installed folder receives a `.paper-download.json` receipt, which allows completed downloads to be recovered into the local library after a restart. In-progress jobs are session-only and can be started again if the app closes. The app does not launch downloaded wallpaper code.
+<p align="center">
+  An independent project. Not affiliated with Steam or Wallpaper Engine.
+</p>
