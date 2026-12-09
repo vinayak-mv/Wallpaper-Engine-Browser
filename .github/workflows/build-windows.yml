@@ -25,6 +25,17 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - run: npm ci
+      - name: Check release version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          $tauri = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $cargo = Get-Content src-tauri/Cargo.toml -Raw
+          if ($package.version -ne $version -or $tauri.version -ne $version -or $cargo -notmatch ('(?m)^version = "' + [regex]::Escape($version) + '"\r?$')) {
+            throw "Release tag must match the frontend, Tauri, and Rust versions."
+          }
       - name: Check Rust formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - name: Build frontend
@@ -43,3 +54,61 @@ jobs:
             src-tauri/target/release/paper-workshop-browser.exe
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Paper-Windows-x64
+          path: release-assets
+      - name: Publish Windows release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const crypto = require('crypto');
+            const tag = context.ref.replace('refs/tags/', '');
+            const version = tag.replace(/^v/, '');
+            const notes = fs.readFileSync(`.github/release-notes/${tag}.md`, 'utf8');
+            function files(directory) {
+              return fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+                const file = path.join(directory, entry.name);
+                return entry.isDirectory() ? files(file) : [file];
+              });
+            }
+            const binaries = files('release-assets').filter(file => file.endsWith('.exe'));
+            if (binaries.length !== 2) throw new Error('Expected exactly one installer and one standalone executable.');
+            const assets = binaries.map(file => ({
+              name: path.basename(file) === 'paper-workshop-browser.exe' ? `Paper_${version}_x64_portable.exe` : path.basename(file),
+              data: fs.readFileSync(file)
+            }));
+            assets.push({
+              name: 'SHA256SUMS.txt',
+              data: Buffer.from(assets.map(asset => `${crypto.createHash('sha256').update(asset.data).digest('hex')}  ${asset.name}`).join('\n') + '\n')
+            });
+            const { owner, repo } = context.repo;
+            const previous = await github.paginate(github.rest.repos.listReleases, { owner, repo });
+            let release = previous.find(release => release.tag_name === tag);
+            if (!release) {
+              ({ data: release } = await github.rest.repos.createRelease({
+                owner, repo, tag_name: tag, target_commitish: context.sha,
+                name: `Paper ${tag}`, body: notes, draft: true, prerelease: false
+              }));
+            }
+            const existing = await github.paginate(github.rest.repos.listReleaseAssets, { owner, repo, release_id: release.id });
+            for (const asset of assets) {
+              if (existing.some(uploaded => uploaded.name === asset.name)) continue;
+              await github.rest.repos.uploadReleaseAsset({
+                owner, repo, release_id: release.id, name: asset.name, data: asset.data,
+                headers: { 'content-type': 'application/octet-stream', 'content-length': asset.data.length }
+              });
+            }
+            await github.rest.repos.updateRelease({ owner, repo, release_id: release.id, draft: false, body: notes });
+            core.info(`Published ${release.html_url}`);

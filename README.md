@@ -8,6 +8,8 @@ Search public Workshop listings, sort by trend, newest, subscribers, or rating, 
 
 Push this project to a GitHub repository on `main` or `master`. Under **Actions → Build Windows app**, select a run and download **Paper-Windows-x64** from its artifacts. The workflow also supports **Run workflow**, pull requests, and version tags. The artifact contains an NSIS installer and a standalone executable. These builds are unsigned. Windows needs WebView2, which the installer can install when missing.
 
+Published installers and standalone executables are available on the repository's Releases page. To publish a version, align the versions in `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`, add `.github/release-notes/vVERSION.md`, and push the matching `vVERSION` tag. After validation, tests, and the Windows build pass, the workflow uploads both executables and `SHA256SUMS.txt`, then publishes the release. It keeps the release as a draft until all files have uploaded.
+
 ## Development
 
 Use Node.js 22, Rust stable, and Tauri's Windows prerequisites, including Microsoft C++ Build Tools and WebView2.
