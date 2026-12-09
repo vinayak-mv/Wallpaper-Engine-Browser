@@ -16,6 +16,16 @@ export function setupNavigation(onLeave: () => void, onBack: (view: string) => v
 }
 let returning = false;
 export function activeView() { return current; }
+export function navigationState() {
+  positions.set(current, document.querySelector('main')!.scrollTop);
+  return { current, positions: Object.fromEntries(positions) };
+}
+export function restoreNavigation(value: { current?: string; positions?: Record<string, number> }) {
+  if (value.current && ['trend', 'mostrecent', 'totaluniquesubscribers', 'toprated', 'saved', 'downloads', 'settings'].includes(value.current)) current = value.current;
+  for (const [view, position] of Object.entries(value.positions || {})) {
+    if (Number.isFinite(position) && position >= 0) positions.set(view, position);
+  }
+}
 export function restorePosition() {
   document.querySelector('main')!.scrollTo({ top: positions.get(current) || 0, behavior: 'instant' });
 }

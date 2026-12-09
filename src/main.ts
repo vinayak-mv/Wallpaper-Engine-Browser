@@ -1,10 +1,12 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import './style.css';
 import { icon } from './icons';
 import { animateSurface, revealResults, animateFeedback, revealChip, canAnimate } from './motion';
 import { setupTitlebar } from './titlebar';
 import { setupDownloads } from './downloads';
-import { activeView, navigate, restorePosition, setupNavigation } from './navigation';
+import { activeView, navigate, restorePosition, setupNavigation, navigationState, restoreNavigation } from './navigation';
+import { loadPreferences, savePreferences, storageError } from './preferences';
 
 interface Item {
   publishedfileid: string; title: string; preview_url: string; creator: string;
@@ -30,7 +32,7 @@ interface BrowseState { page: number; search: string; sort: string; tags: string
 const browseStates = new Map<string, BrowseState>();
 let listing: Listing | null = null;
 let saved: Item[] = [];
-try { const value: unknown = JSON.parse(localStorage.getItem('paper-saved') || '[]'); if (Array.isArray(value)) saved = value.filter((i): i is Item => typeof i?.publishedfileid === 'string' && typeof i?.title === 'string' && Array.isArray(i?.tags)); } catch { /* A damaged preference resets to empty. */ }
+app.inert = true;
 
 app.innerHTML = `
 <a class="skip-link" href="#results">Skip to wallpapers</a>
@@ -62,7 +64,7 @@ setupTitlebar();
 const downloadUI = setupDownloads(id => items.find(item => item.publishedfileid === id), () => {
   setFiltersOpen(false);
 });
-setupNavigation(rememberBrowse, view => {
+setupNavigation(() => { rememberBrowse(); scheduleBrowsingSave(); }, view => {
   if (view === 'downloads' || view === 'settings') downloadUI.openPage(view);
   else switchBrowse(view);
 });
@@ -230,6 +232,7 @@ async function load() {
     listing = result;
     renderListing(result);
     browseStates.set(savedView ? 'saved' : sort, { page, search, sort, tags: [...tags], listing });
+    scheduleBrowsingSave();
   } catch (error) {
     if (version !== request) return;
     $('.page-heading').classList.remove('has-feature');
@@ -247,11 +250,16 @@ async function load() {
   }
 }
 
-function toggleSaved(id: string) {
+let savingFavorite = false;
+async function toggleSaved(id: string) {
+  if (savingFavorite) return;
   const item = items.find(i => i.publishedfileid === id);
   if (!item) return;
-  saved = isSaved(id) ? saved.filter(i => i.publishedfileid !== id) : [...saved, item];
-  try { localStorage.setItem('paper-saved', JSON.stringify(saved)); } catch { $('#feedback').textContent = 'Your saved items could not be stored on this device.'; }
+  const next = isSaved(id) ? saved.filter(i => i.publishedfileid !== id) : [...saved, item];
+  savingFavorite = true;
+  try { await savePreferences({ favorites: next }); saved = next; }
+  catch (error) { storageError(error); return; }
+  finally { savingFavorite = false; }
   if (savedView) {
     // Removed bookmarks must also disappear from this filtered collection.
     const index = items.findIndex(item => item.publishedfileid === id);
@@ -385,7 +393,6 @@ $('#page-jump').onsubmit = event => {
   event.preventDefault();
   goToPage(Number($<HTMLInputElement>('#jump-page').value));
 };
-try { document.documentElement.dataset.theme = localStorage.getItem('paper-theme') || 'dark'; } catch { /* Default theme. */ }
 let themeTransition: ViewTransition | undefined;
 document.addEventListener('keydown', () => themeTransition?.skipTransition(), true);
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', event => {
@@ -395,7 +402,7 @@ $('#theme').onclick = () => {
   const applyTheme = () => {
     const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     document.documentElement.dataset.theme = theme;
-    try { localStorage.setItem('paper-theme', theme); } catch { /* Theme still applies for this session. */ }
+    void savePreferences({ theme }).catch(storageError);
   };
   themeTransition?.skipTransition();
   if (canAnimate() && document.startViewTransition) {
@@ -411,4 +418,67 @@ document.addEventListener('keydown', e => {
     $('#search').focus();
   }
 });
-void load();
+interface BrowsingMemory {
+  current?: string;
+  positions?: Record<string, number>;
+  tabs?: Record<string, Omit<BrowseState, 'listing'>>;
+}
+let browsingTimer: ReturnType<typeof setTimeout> | undefined;
+let preferencesReady = false;
+function scheduleBrowsingSave() {
+  if (!preferencesReady) return;
+  clearTimeout(browsingTimer);
+  browsingTimer = setTimeout(() => { void persistBrowsing().catch(storageError); }, 500);
+}
+function persistBrowsing() {
+  clearTimeout(browsingTimer);
+  rememberBrowse();
+  const tabs = Object.fromEntries([...browseStates].map(([view, state]) => {
+    const { listing: _, ...preferences } = state;
+    return [view, preferences];
+  }));
+  return savePreferences({ browsing: { ...navigationState(), tabs } });
+}
+$('main').addEventListener('scroll', scheduleBrowsingSave, { passive: true });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && preferencesReady) void persistBrowsing().catch(storageError);
+});
+
+async function initialize() {
+  let memory: BrowsingMemory = {};
+  try {
+    const preferences = await loadPreferences();
+    saved = preferences.favorites.filter((item): item is Item => {
+      const value = item as Partial<Item> | null;
+      return typeof value?.publishedfileid === 'string' && typeof value.title === 'string' && Array.isArray(value.tags);
+    });
+    $('#saved-count').textContent = String(saved.length);
+    document.documentElement.dataset.theme = preferences.theme;
+    memory = (preferences.browsing || {}) as BrowsingMemory;
+    const views = ['trend', 'mostrecent', 'totaluniquesubscribers', 'toprated', 'saved'];
+    for (const [view, state] of Object.entries(memory.tabs || {})) {
+      if (state && views.includes(view) && views.includes(state.sort) && Number.isInteger(state.page) && state.page >= 1 && state.page <= 1000 && typeof state.search === 'string' && Array.isArray(state.tags) && state.tags.every(tag => typeof tag === 'string')) {
+        browseStates.set(view, { ...state, listing: null });
+      }
+    }
+    restoreNavigation(memory);
+    preferencesReady = true;
+    if (isTauri() && document.documentElement.dataset.preview !== 'true') {
+      const appWindow = getCurrentWindow();
+      await appWindow.onCloseRequested(async event => {
+        try { await persistBrowsing(); }
+        catch (error) { event.preventDefault(); storageError(error); }
+      });
+    }
+  } catch (error) { storageError(error); }
+  app.inert = false;
+  const target = memory.current || 'trend';
+  if (target === 'downloads' || target === 'settings') downloadUI.openPage(target);
+  else if (browseStates.has(target)) {
+    // Allow the initial view to restore through the normal tab path.
+    $('#browse-page').hidden = true;
+    switchBrowse(target);
+  } else await load();
+  if (activeView() === target) restorePosition();
+}
+void initialize();

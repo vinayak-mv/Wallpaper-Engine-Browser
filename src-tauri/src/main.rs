@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod downloads;
+mod preferences;
 mod workshop;
 
 use std::sync::Arc;
@@ -54,6 +55,9 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(client)
         .setup(|app| {
+            app.manage(
+                preferences::PreferencesStore::new(app.handle()).map_err(std::io::Error::other)?,
+            );
             app.manage(Arc::new(
                 downloads::Downloads::new(app.handle()).map_err(std::io::Error::other)?,
             ));
@@ -62,6 +66,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             browse_workshop,
             open_workshop,
+            preferences::load_preferences,
+            preferences::save_preferences,
             downloads::download_snapshot,
             downloads::choose_download_folder,
             downloads::save_download_settings,

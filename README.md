@@ -17,7 +17,15 @@ npm ci
 npm run tauri dev
 ```
 
-`npm run build` checks TypeScript and builds the frontend. `cargo test --manifest-path src-tauri/Cargo.toml` runs the Workshop parser, folder-resolution, and ZIP-extraction tests. Opening the Vite page in a regular browser displays the interface with a desktop-app status message because Steam requests run in Rust.
+`npm run build` checks TypeScript and builds the frontend. `cargo test --manifest-path src-tauri/Cargo.toml` runs the Workshop parser, folder-resolution, ZIP-extraction, and preference recovery tests. Opening the Vite page in a regular browser displays the interface with a desktop-app status message because Steam requests run in Rust.
+
+## Local data
+
+Paper stores favorites, appearance, the last selected tab, per-tab page/search/filter settings, and scroll positions in `%APPDATA%\io.paper.workshopbrowser\preferences.json`. It uses a versioned format, serializes updates, writes a temporary file and syncs it before replacement, and keeps the previous valid generation as `preferences.json.bak`. If the main file is damaged, Paper restores the backup. If neither file can be read, both are preserved and the app reports the problem instead of overwriting them with empty preferences.
+
+Favorites are confirmed only after saving succeeds. Browsing preferences autosave after activity settles and flush before the desktop window closes. Existing `paper-saved` and `paper-theme` WebView preferences migrate automatically on first launch; legacy keys are removed only after the replacement file is saved. Browser previews use separate browser storage and do not share desktop data.
+
+Download folder preferences and installed-item records remain in `library.json` in the same app data directory. The service password remains in Windows Credential Manager. Copy the JSON files together to back up favorites, preferences, and download history; the password must be entered separately on another Windows account or computer.
 
 ## Steam integration
 
